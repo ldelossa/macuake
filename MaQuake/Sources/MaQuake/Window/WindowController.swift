@@ -35,17 +35,12 @@ final class WindowController: ObservableObject {
     private var keyMonitor: Any?
     private var clickMonitor: Any?
     private var middleClickMonitor: Any?
-    private var scrollMonitor: Any?
 
     // Debounce: ignore resign/appSwitch hide triggers briefly after show()
     private var showTimestamp: Date = .distantPast
     private var transientInteractionIDs: Set<UUID> = []
 
     var hasTransientInteraction: Bool { !transientInteractionIDs.isEmpty }
-
-    // Scroll wheel state for tab switching
-    private var scrollAccumulator: CGFloat = 0
-    private var lastScrollTime: Date = .distantPast
 
     // Persisted
     @AppStorage("terminalWidthPercent") private var savedWidthPercent: Int = 75
@@ -95,7 +90,6 @@ final class WindowController: ObservableObject {
         setupKeyMonitor()
         setupClickMonitor()
         setupMiddleClickMonitor()
-        setupScrollMonitor()
 
         // Panel is always visible at top of screen — SwiftUI content animates inside
         repositionPanel()
@@ -121,9 +115,6 @@ final class WindowController: ObservableObject {
             NSEvent.removeMonitor(monitor)
         }
         if let monitor = middleClickMonitor {
-            NSEvent.removeMonitor(monitor)
-        }
-        if let monitor = scrollMonitor {
             NSEvent.removeMonitor(monitor)
         }
     }
@@ -374,47 +365,6 @@ final class WindowController: ObservableObject {
         }
     }
 
-    /// Scroll wheel on tab bar area → switch tabs (Chrome behavior)
-    private func setupScrollMonitor() {
-        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self, self.panel.isKeyWindow, self.state == .visible else { return event }
-
-            // Only handle scroll when mouse is in the tab bar area (top ~36pt below menu bar)
-            let mouse = NSEvent.mouseLocation
-            let screen = self.resolvedScreen
-            let menuBarHeight = screen.frame.maxY - screen.visibleFrame.maxY
-            let termWidth = self.terminalSize.width
-            let termX = screen.frame.midX - termWidth / 2
-            let tabBarTop = screen.frame.maxY - menuBarHeight
-            let tabBarBottom = tabBarTop - 36
-
-            guard mouse.y >= tabBarBottom && mouse.y <= tabBarTop
-                    && mouse.x >= termX && mouse.x <= termX + termWidth else {
-                return event
-            }
-
-            // Debounce: reset accumulator after 500ms gap
-            let now = Date()
-            if now.timeIntervalSince(self.lastScrollTime) > 0.5 {
-                self.scrollAccumulator = 0
-            }
-            self.lastScrollTime = now
-
-            // Use deltaY (vertical scroll) for tab switching
-            self.scrollAccumulator += event.scrollingDeltaY
-
-            let threshold: CGFloat = 15
-            if self.scrollAccumulator > threshold {
-                self.tabManager.selectPreviousTab()
-                self.scrollAccumulator = 0
-            } else if self.scrollAccumulator < -threshold {
-                self.tabManager.selectNextTab()
-                self.scrollAccumulator = 0
-            }
-
-            return nil // consume scroll event in tab bar
-        }
-    }
 
     // MARK: - Owned transient UI and auto-hide
 

@@ -7,6 +7,7 @@ struct TabBarView: View {
     @State private var showTabList = false
     @State private var tabsOverflow = false
     @State private var draggedTabID: String?
+    @State private var scrollOffset: CGFloat = 0
 
     private var palette: TabBarPalette {
         TabBarPalette(
@@ -19,76 +20,44 @@ struct TabBarView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            GeometryReader { outerGeo in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        HStack(spacing: 1) {
-                            ForEach(Array(tabManager.tabs.enumerated()), id: \.element.id) { index, tab in
-                                TabItemView(
-                                    tabID: tab.id,
-                                    index: index + 1,
-                                    title: shortTitle(tab.displayTitle),
-                                    kind: tab.kind,
-                                    isActive: index == tabManager.activeTabIndex,
-                                    customTitle: tab.customTitle,
-                                    isEditing: Binding(
-                                        get: { tabManager.editingTabID == tab.id },
-                                        set: { editing in
-                                            if editing {
-                                                tabManager.beginRenamingTab(id: tab.id)
-                                            } else {
-                                                tabManager.finishRenamingTab(id: tab.id)
-                                            }
-                                        }
-                                    ),
-                                    onSelect: {
-                                        tabManager.selectTab(at: index)
-                                    },
-                                    onClose: { tabManager.closeTab(id: tab.id) },
-                                    onRename: { name in
-                                        tabManager.renameTab(id: tab.id, name: name)
-                                    },
-                                    onHover: { hovered in
-                                        tabManager.hoveredTabIndex = hovered ? index : nil
-                                    }
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .strokeBorder(palette.foreground, style: StrokeStyle(lineWidth: draggedTabID == tab.id ? 1 : 0, dash: [3, 2]))
-                                        .allowsHitTesting(false)
-                                )
-                                .onDrag {
-                                    draggedTabID = tab.id
-                                    return NSItemProvider(object: tab.id as NSString)
-                                }
-                                .onDrop(of: [.text], delegate: TabDropDelegate(
-                                    tabManager: tabManager,
-                                    targetTabID: tab.id,
-                                    draggedTabID: $draggedTabID
-                                ))
-                            }
-                        }
-                        .padding(.leading, 4)
-                        .background(GeometryReader { innerGeo in
-                            Color.clear.onChange(of: tabManager.tabs.count) {
-                                tabsOverflow = innerGeo.size.width > outerGeo.size.width
-                            }
-                            .onAppear {
-                                tabsOverflow = innerGeo.size.width > outerGeo.size.width
-                            }
-                        })
+            GeometryReader { geo in
+                let viewportWidth = geo.size.width
+                let tabCount = tabManager.tabs.count
+                let tabWidth = TabStripLayout.tabWidth(viewportWidth: viewportWidth, tabCount: tabCount)
+                let maxOffset = TabStripLayout.maxScrollOffset(tabCount: tabCount, tabWidth: tabWidth, viewportWidth: viewportWidth)
 
-                        // Spacer to fill remaining width
-                        Color.clear
-                            .frame(maxWidth: .infinity)
+                tabStrip(tabWidth: tabWidth)
+                    .offset(x: -min(scrollOffset, maxOffset))
+                    .frame(width: viewportWidth, alignment: .leading)
+                    .clipped()
+                    .overlay(DoubleClickCatcher { [weak tabManager] in
+                        guard let tabManager, tabManager.hoveredTabIndex == nil else { return }
+                        tabManager.addTab()
+                    })
+                    .overlay(
+                        TabStripScrollEventBridge(onScroll: { delta in
+                            scrollOffset = TabStripLayout.clampedOffset(
+                                proposed: scrollOffset + delta,
+                                tabCount: tabCount,
+                                tabWidth: tabWidth,
+                                viewportWidth: viewportWidth
+                            )
+                        })
+                    )
+                    .onAppear {
+                        syncOverflow(viewportWidth: viewportWidth, tabCount: tabCount)
                     }
-                    .frame(minWidth: outerGeo.size.width, alignment: .leading)
-                }
+                    .onChange(of: viewportWidth) { _, newWidth in
+                        syncOverflow(viewportWidth: newWidth, tabCount: tabCount)
+                    }
+                    .onChange(of: tabManager.tabs.count) { _, newCount in
+                        syncOverflow(viewportWidth: viewportWidth, tabCount: newCount)
+                    }
+                    .onChange(of: tabManager.activeTabIndex) { _, newIndex in
+                        revealActiveTab(newIndex, viewportWidth: viewportWidth, tabCount: tabCount)
+                    }
             }
-            .overlay(DoubleClickCatcher { [weak tabManager] in
-                guard let tabManager, tabManager.hoveredTabIndex == nil else { return }
-                tabManager.addTab()
-            })
+            .frame(maxWidth: .infinity)
 
             // Tab list button — visible when tabs overflow
             if tabsOverflow {
@@ -150,8 +119,186 @@ struct TabBarView: View {
         .contentShape(Rectangle())
     }
 
+    private func tabStrip(tabWidth: CGFloat) -> some View {
+        HStack(spacing: 1) {
+            ForEach(Array(tabManager.tabs.enumerated()), id: \.element.id) { index, tab in
+                TabItemView(
+                    tabID: tab.id,
+                    index: index + 1,
+                    title: shortTitle(tab.displayTitle),
+                    kind: tab.kind,
+                    isActive: index == tabManager.activeTabIndex,
+                    customTitle: tab.customTitle,
+                    isEditing: Binding(
+                        get: { tabManager.editingTabID == tab.id },
+                        set: { editing in
+                            if editing {
+                                tabManager.beginRenamingTab(id: tab.id)
+                            } else {
+                                tabManager.finishRenamingTab(id: tab.id)
+                            }
+                        }
+                    ),
+                    onSelect: {
+                        tabManager.selectTab(at: index)
+                    },
+                    onClose: { tabManager.closeTab(id: tab.id) },
+                    onRename: { name in
+                        tabManager.renameTab(id: tab.id, name: name)
+                    },
+                    onHover: { hovered in
+                        tabManager.hoveredTabIndex = hovered ? index : nil
+                    }
+                )
+                .frame(width: tabWidth)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(palette.foreground, style: StrokeStyle(lineWidth: draggedTabID == tab.id ? 1 : 0, dash: [3, 2]))
+                        .allowsHitTesting(false)
+                )
+                .onDrag {
+                    draggedTabID = tab.id
+                    return NSItemProvider(object: tab.id as NSString)
+                }
+                .onDrop(of: [.text], delegate: TabDropDelegate(
+                    tabManager: tabManager,
+                    targetTabID: tab.id,
+                    draggedTabID: $draggedTabID
+                ))
+            }
+        }
+        .padding(.leading, TabStripLayout.leadingPadding)
+    }
+
+    private func syncOverflow(viewportWidth: CGFloat, tabCount: Int) {
+        guard viewportWidth > 0, tabCount > 0 else {
+            tabsOverflow = false
+            scrollOffset = 0
+            return
+        }
+        tabsOverflow = TabStripLayout.overflows(viewportWidth: viewportWidth, tabCount: tabCount)
+        let tabWidth = TabStripLayout.tabWidth(viewportWidth: viewportWidth, tabCount: tabCount)
+        scrollOffset = TabStripLayout.clampedOffset(
+            proposed: scrollOffset, tabCount: tabCount, tabWidth: tabWidth, viewportWidth: viewportWidth
+        )
+    }
+
+    private func revealActiveTab(_ index: Int, viewportWidth: CGFloat, tabCount: Int) {
+        guard viewportWidth > 0, tabCount > 0 else { return }
+        let tabWidth = TabStripLayout.tabWidth(viewportWidth: viewportWidth, tabCount: tabCount)
+        scrollOffset = TabStripLayout.offset(
+            toRevealTabAt: index, tabCount: tabCount, tabWidth: tabWidth,
+            viewportWidth: viewportWidth, currentOffset: scrollOffset
+        )
+    }
+
     private func shortTitle(_ title: String) -> String {
         tabShortTitle(title)
+    }
+}
+
+/// Pure, testable geometry for the scrollable tab strip.
+enum TabStripLayout {
+    static let minTabWidth: CGFloat = 108
+    static let maxTabWidth: CGFloat = 170
+    static let tabSpacing: CGFloat = 1
+    static let leadingPadding: CGFloat = 4
+    static let wheelStep: CGFloat = 40
+
+    static func tabWidth(viewportWidth: CGFloat, tabCount: Int) -> CGFloat {
+        guard tabCount > 0, viewportWidth > 0 else { return 0 }
+        let spacing = CGFloat(tabCount - 1) * tabSpacing
+        let available = viewportWidth - leadingPadding - spacing
+        let ideal = available / CGFloat(tabCount)
+        return min(max(ideal, minTabWidth), maxTabWidth)
+    }
+
+    static func contentWidth(tabCount: Int, tabWidth: CGFloat) -> CGFloat {
+        guard tabCount > 0 else { return 0 }
+        return leadingPadding + CGFloat(tabCount) * tabWidth + CGFloat(tabCount - 1) * tabSpacing
+    }
+
+    static func overflows(viewportWidth: CGFloat, tabCount: Int) -> Bool {
+        guard tabCount > 0, viewportWidth > 0 else { return false }
+        let spacing = CGFloat(tabCount - 1) * tabSpacing
+        let available = viewportWidth - leadingPadding - spacing
+        return available / CGFloat(tabCount) < minTabWidth
+    }
+
+    static func maxScrollOffset(tabCount: Int, tabWidth: CGFloat, viewportWidth: CGFloat) -> CGFloat {
+        max(0, contentWidth(tabCount: tabCount, tabWidth: tabWidth) - viewportWidth)
+    }
+
+    static func clampedOffset(proposed: CGFloat, tabCount: Int, tabWidth: CGFloat, viewportWidth: CGFloat) -> CGFloat {
+        min(max(proposed, 0), maxScrollOffset(tabCount: tabCount, tabWidth: tabWidth, viewportWidth: viewportWidth))
+    }
+
+    static func offset(toRevealTabAt index: Int, tabCount: Int, tabWidth: CGFloat, viewportWidth: CGFloat, currentOffset: CGFloat) -> CGFloat {
+        guard index >= 0, index < tabCount, tabCount > 0 else { return currentOffset }
+        let leading = leadingPadding + CGFloat(index) * (tabWidth + tabSpacing)
+        let trailing = leading + tabWidth
+        let maxOffset = maxScrollOffset(tabCount: tabCount, tabWidth: tabWidth, viewportWidth: viewportWidth)
+        if leading < currentOffset {
+            return min(leading, maxOffset)
+        }
+        if trailing > currentOffset + viewportWidth {
+            return min(trailing - viewportWidth, maxOffset)
+        }
+        return currentOffset
+    }
+}
+
+/// Passes scroll-wheel deltas over the tab strip into horizontal scrolling.
+/// Mouse-wheel vertical deltas and trackpad horizontal deltas both scroll sideways.
+struct TabStripScrollEventBridge: NSViewRepresentable {
+    var onScroll: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> TabStripScrollEventView {
+        let view = TabStripScrollEventView()
+        view.onScroll = onScroll
+        return view
+    }
+
+    func updateNSView(_ nsView: TabStripScrollEventView, context: Context) {
+        nsView.onScroll = onScroll
+    }
+}
+
+final class TabStripScrollEventView: NSView {
+    var onScroll: ((CGFloat) -> Void)?
+    private var monitor: Any?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let onScroll = self.onScroll, let window = self.window else { return event }
+                let local = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(local) else { return event }
+
+                let delta: CGFloat
+                if event.hasPreciseScrollingDeltas {
+                    delta = event.scrollingDeltaX
+                } else {
+                    let raw = event.scrollingDeltaX != 0 ? event.scrollingDeltaX : event.scrollingDeltaY
+                    delta = raw * TabStripLayout.wheelStep
+                }
+                if delta != 0 {
+                    onScroll(delta)
+                    return nil
+                }
+                return event
+            }
+        } else if window == nil, let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
     }
 }
 
