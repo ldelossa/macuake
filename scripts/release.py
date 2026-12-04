@@ -230,12 +230,16 @@ def audit_bundle(app, *, require_developer_id=True):
             raise RuntimeError("STOP: a bundled symlink points outside the app")
     resources = app / "Contents/Resources"
     for required in ("maquake.icns", "shell-integration/macuake.zsh",
-                     "ThirdPartyNotices.txt", "KeyboardShortcuts_KeyboardShortcuts.bundle"):
+                     "ThirdPartyNotices.txt", "KeyboardShortcuts_KeyboardShortcuts.bundle",
+                     "ghostty/shell-integration/zsh/ghostty-integration",
+                     "terminfo/78/xterm-ghostty"):
         if not (resources / required).exists():
             raise RuntimeError(f"STOP: missing runtime resource {required}")
+    if not (resources / "ghostty/themes").is_dir() or not any((resources / "ghostty/themes").iterdir()):
+        raise RuntimeError("STOP: bundled Ghostty themes are missing")
     executable = app / f"Contents/MacOS/{APP_NAME}"
     frameworks = app / "Contents/Frameworks"
-    binaries = [executable] + list(frameworks.glob("*.dylib"))
+    binaries = [executable, app / "Contents/MacOS/ghostty"] + list(frameworks.glob("*.dylib"))
     for binary in binaries:
         if output(["lipo", "-archs", binary]).split() != ["arm64"]:
             raise RuntimeError(f"STOP: unexpected release architecture in {binary.name}")
@@ -354,6 +358,9 @@ def build(version, *, identity=None, ad_hoc=False, local_ghostty=False):
         frameworks.mkdir(parents=True)
         shutil.copy2(bin_dir / APP_NAME, executable)
         executable.chmod(0o755)
+        # Bundle the ghostty CLI shim that shell integration invokes for ssh.
+        shutil.copy2(bin_dir / "ghostty", executable.parent / "ghostty")
+        (executable.parent / "ghostty").chmod(0o755)
         info = plistlib.loads((ROOT / "MaQuake/Resources/Info.plist").read_bytes())
         info.update({"CFBundleShortVersionString": version, "CFBundleVersion": version,
                      "MacuakeSourceRevision": source})
@@ -363,6 +370,8 @@ def build(version, *, identity=None, ad_hoc=False, local_ghostty=False):
         for name in ("maquake.icns", "maquake-icon.png"):
             shutil.copy2(ROOT / "MaQuake/Resources" / name, resources / name)
         shutil.copytree(ROOT / "MaQuake/Resources/shell-integration", resources / "shell-integration")
+        shutil.copytree(ROOT / "MaQuake/Resources/ghostty", resources / "ghostty")
+        shutil.copytree(ROOT / "MaQuake/Resources/terminfo", resources / "terminfo")
         for bundle in bin_dir.glob("*.bundle"):
             if "Tests" not in bundle.name:
                 shutil.copytree(bundle, resources / bundle.name, symlinks=True)
@@ -383,7 +392,7 @@ def build(version, *, identity=None, ad_hoc=False, local_ghostty=False):
         (resources / "ThirdPartyNotices.txt").write_text("\n".join(notices))
         run(["xcrun", "swift-stdlib-tool", "--copy", "--scan-executable", executable,
              "--platform", "macosx", "--destination", frameworks], env=env)
-        binaries = [executable] + list(frameworks.glob("*.dylib"))
+        binaries = [executable, executable.parent / "ghostty"] + list(frameworks.glob("*.dylib"))
         for binary in binaries:
             archs = output(["lipo", "-archs", binary]).split()
             if archs != ["arm64"]:
@@ -397,6 +406,7 @@ def build(version, *, identity=None, ad_hoc=False, local_ghostty=False):
             run(["install_name_tool", "-add_rpath", "@executable_path/../Frameworks", executable])
         for library in frameworks.glob("*.dylib"):
             sign(library, identity, runtime=True)
+        sign(executable.parent / "ghostty", identity, runtime=True)
         for bundle in resources.glob("*.bundle"):
             sign(bundle, identity)
         sign(app, identity, entitlements=ROOT / "MaQuake/Resources/MaQuake.entitlements", runtime=True)

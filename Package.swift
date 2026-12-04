@@ -16,6 +16,10 @@ let package = Package(
             path: "vendor/ghostty/macos/GhosttyKit.xcframework"
         ),
         .executableTarget(
+            name: "ghostty",
+            path: "MaQuake/Sources/ghostty"
+        ),
+        .executableTarget(
             name: "Macuake",
             dependencies: [
                 "KeyboardShortcuts",

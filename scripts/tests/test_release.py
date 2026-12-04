@@ -151,11 +151,15 @@ class BundleAuditTests(unittest.TestCase):
         (app / "Contents/MacOS").mkdir()
         (app / "Contents/Frameworks").mkdir()
         (app / "Contents/MacOS/Macuake").write_bytes(b"fixture")
+        (app / "Contents/MacOS/ghostty").write_bytes(b"fixture")
         for name in ("maquake.icns", "ThirdPartyNotices.txt", "KeyboardShortcuts_KeyboardShortcuts.bundle",
-                     "shell-integration/macuake.zsh"):
+                     "shell-integration/macuake.zsh", "ghostty/shell-integration/zsh/ghostty-integration",
+                     "terminfo/78/xterm-ghostty"):
             path = resources / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"fixture")
+        (resources / "ghostty/themes").mkdir(parents=True, exist_ok=True)
+        (resources / "ghostty/themes/dark").write_bytes(b"fixture")
         info = {"CFBundleIdentifier": "com.maquake.app", "CFBundleExecutable": "Macuake",
                 "CFBundlePackageType": "APPL", "LSMinimumSystemVersion": "14.0"}
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
@@ -169,6 +173,21 @@ class BundleAuditTests(unittest.TestCase):
                 release.audit_bundle(app)
             (app / "Contents/Resources/external").symlink_to(Path(folder).parent)
             with self.assertRaisesRegex(RuntimeError, "symlink"):
+                release.audit_bundle(app)
+
+    def test_missing_ghostty_shell_integration_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.make_app(folder)
+            (app / "Contents/Resources/ghostty/shell-integration/zsh/ghostty-integration").unlink()
+            with self.assertRaisesRegex(RuntimeError, "missing runtime resource"):
+                release.audit_bundle(app)
+
+    def test_missing_ghostty_themes_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.make_app(folder)
+            for theme in (app / "Contents/Resources/ghostty/themes").iterdir():
+                theme.unlink()
+            with self.assertRaisesRegex(RuntimeError, "themes"):
                 release.audit_bundle(app)
 
     def test_nonportable_paths_newer_os_and_adhoc_signature_are_rejected(self):

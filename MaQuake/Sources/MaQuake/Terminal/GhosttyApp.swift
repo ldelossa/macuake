@@ -42,22 +42,36 @@ final class GhosttyApp: @unchecked Sendable {
         // Unset NO_COLOR so TUI apps render properly
         if getenv("NO_COLOR") != nil { unsetenv("NO_COLOR") }
 
-        // Ensure GHOSTTY_RESOURCES_DIR is set so Ghostty can find themes,
-        // shell integration, etc. When launched from a non-Ghostty context
-        // (e.g. Raycast, Spotlight, Finder) this env var won't be inherited.
+        // Point GHOSTTY_RESOURCES_DIR at the bundled Ghostty resources (shell
+        // integration + themes) so shell integration works without a separate
+        // Ghostty install. External Ghostty paths remain as a fallback for
+        // source/development builds that lack the bundled resources.
         if getenv("GHOSTTY_RESOURCES_DIR") == nil {
-            let candidates = [
-                "/Applications/Ghostty.app/Contents/Resources/ghostty",
-                "/opt/homebrew/share/ghostty",
-                "/usr/local/share/ghostty",
+            var candidates: [URL] = []
+            if let bundled = Bundle.main.resourceURL?.appendingPathComponent("ghostty") {
+                candidates.append(bundled)
+            }
+            candidates += [
+                URL(fileURLWithPath: "/Applications/Ghostty.app/Contents/Resources/ghostty"),
+                URL(fileURLWithPath: "/opt/homebrew/share/ghostty"),
+                URL(fileURLWithPath: "/usr/local/share/ghostty"),
             ]
             for path in candidates {
-                if FileManager.default.fileExists(atPath: path + "/themes") {
-                    setenv("GHOSTTY_RESOURCES_DIR", path, 1)
-                    os_log(.info, log: log, "Set GHOSTTY_RESOURCES_DIR=%{public}s", path)
+                if FileManager.default.fileExists(atPath: path.appendingPathComponent("themes").path) {
+                    setenv("GHOSTTY_RESOURCES_DIR", path.path, 1)
+                    os_log(.info, log: log, "Set GHOSTTY_RESOURCES_DIR=%{public}s", path.path)
                     break
                 }
             }
+        }
+
+        // Expose the bundled xterm-ghostty terminfo so `infocmp` can resolve it
+        // for Ghostty's ssh terminfo integration.
+        if let terminfo = Bundle.main.resourceURL?.appendingPathComponent("terminfo"),
+           FileManager.default.fileExists(atPath: terminfo.path) {
+            let existing = getenv("TERMINFO_DIRS").map { String(cString: $0) } ?? ""
+            let value = existing.isEmpty ? terminfo.path : terminfo.path + ":" + existing
+            setenv("TERMINFO_DIRS", value, 1)
         }
 
         let result = ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv)
