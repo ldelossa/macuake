@@ -147,6 +147,7 @@ final class TabManager: ObservableObject {
 
     func closeTab(id: String) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let wasActive = index == activeTabIndex
 
         // Save directory for ⌘⇧T reopen (terminal tabs only)
         if let pm = tabs[index].paneManager {
@@ -163,8 +164,19 @@ final class TabManager: ObservableObject {
 
         if tabs.isEmpty {
             addTab()
-        } else if activeTabIndex >= tabs.count {
-            activeTabIndex = tabs.count - 1
+            return
+        }
+
+        if wasActive {
+            // The removed tab was the active one; the next tab shifted into its
+            // index, or the previous one when it was the last. Restore keyboard focus.
+            if activeTabIndex >= tabs.count {
+                activeTabIndex = tabs.count - 1
+            }
+            focusTerminalInActiveTab()
+        } else if index < activeTabIndex {
+            // Closing a tab to the left shifts the active tab's index down.
+            activeTabIndex -= 1
         }
     }
 

@@ -106,6 +106,39 @@ struct SplitFocusTests {
         #expect(await waitForFocus(selected, in: window))
     }
 
+    @Test func closingActiveTabRestoresKeyboardFocus() async throws {
+        let manager = TabManager()
+        defer { manager.tabs.forEach { $0.paneManager?.rootPane.terminateAll() } }
+        let firstID = try #require(manager.activeTab?.id)
+        let firstBackend = try #require(manager.activeTab?.paneManager?.focusedBackend)
+        manager.addTab()
+        let secondID = try #require(manager.activeTab?.id)
+        let secondBackend = try #require(manager.activeTab?.paneManager?.focusedBackend)
+
+        let window = FocusWindow()
+        defer { dispose(window) }
+        window.contentView?.addSubview(firstBackend.view)
+        window.contentView?.addSubview(secondBackend.view)
+        #expect(await waitForFocus(secondBackend.focusableView, in: window))
+
+        manager.closeTab(id: secondID)
+        #expect(manager.activeTab?.id == firstID)
+        #expect(await waitForFocus(firstBackend.focusableView, in: window))
+    }
+
+    @Test func closingBackgroundTabToTheLeftKeepsActiveTabIdentity() throws {
+        let manager = TabManager()
+        defer { manager.tabs.forEach { $0.paneManager?.rootPane.terminateAll() } }
+        manager.addTab()
+        manager.addTab()
+        // Active tab is the last added; close the first tab (to its left).
+        let activeID = try #require(manager.activeTab?.id)
+        let firstID = try #require(manager.tabs.first?.id)
+        #expect(firstID != activeID)
+        manager.closeTab(id: firstID)
+        #expect(manager.activeTab?.id == activeID)
+    }
+
     @Test func pendingFocusWaitsForAttachment() async throws {
         let manager = TabManager()
         let panes = try #require(manager.activeTab?.paneManager)
